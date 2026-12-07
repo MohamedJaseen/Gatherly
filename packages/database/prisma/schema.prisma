@@ -1,0 +1,354 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ATTENDEE
+  ORGANIZER
+  ADMIN
+}
+
+enum EventStatus {
+  DRAFT
+  PENDING
+  PUBLISHED
+  REJECTED
+  CANCELLED
+}
+
+enum BookingStatus {
+  PENDING
+  CONFIRMED
+  CANCELLED
+  EXPIRED
+  REFUNDED
+}
+
+enum PaymentStatus {
+  CREATED
+  AUTHORIZED
+  CAPTURED
+  FAILED
+  REFUNDED
+}
+
+model User {
+  id                  String                @id @default(cuid())
+  name                String
+  email               String                @unique
+  passwordHash        String
+  role                Role                  @default(ATTENDEE)
+  profile             UserProfile?
+  organizerApplication OrganizerApplication?
+  events              Event[]               @relation("EventOrganizer")
+  bookings            Booking[]
+  communityMemberships CommunityMember[]
+  posts               Post[]
+  comments            Comment[]
+  messages            Message[]
+  notifications       Notification[]
+  reviews             Review[]
+  refreshTokens       RefreshToken[]
+  passwordResetTokens PasswordResetToken[]
+  auditLogs           AuditLog[]             @relation("Actor")
+  createdAt           DateTime               @default(now())
+  updatedAt           DateTime               @updatedAt
+
+  @@index([role])
+}
+
+model UserProfile {
+  id        String   @id @default(cuid())
+  userId    String   @unique
+  bio       String?
+  avatarUrl String?
+  location  String?
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model RefreshToken {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique
+  userId    String
+  expiresAt DateTime
+  revokedAt DateTime?
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@index([userId, expiresAt])
+}
+
+model PasswordResetToken {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique
+  userId    String
+  expiresAt DateTime
+  usedAt    DateTime?
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+}
+
+model OrganizerApplication {
+  id          String    @id @default(cuid())
+  userId      String    @unique
+  organization String
+  description String
+  status      String    @default("PENDING")
+  reviewedAt  DateTime?
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+}
+
+model EventCategory {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  slug      String   @unique
+  events    Event[]
+  createdAt DateTime @default(now())
+}
+
+model Venue {
+  id        String   @id @default(cuid())
+  name      String
+  address   String
+  city      String
+  country   String   @default("India")
+  latitude  Float?
+  longitude Float?
+  events    Event[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([city])
+  @@unique([name, city])
+}
+
+model Event {
+  id             String        @id @default(cuid())
+  organizerId    String
+  categoryId     String
+  venueId        String
+  title          String
+  slug           String        @unique
+  description    String
+  bannerUrl      String?
+  startsAt       DateTime
+  endsAt         DateTime
+  status         EventStatus   @default(DRAFT)
+  approvedAt     DateTime?
+  rejectionNote  String?
+  organizer      User          @relation("EventOrganizer", fields: [organizerId], references: [id])
+  category       EventCategory @relation(fields: [categoryId], references: [id])
+  venue          Venue         @relation(fields: [venueId], references: [id])
+  ticketTypes    TicketType[]
+  bookings       Booking[]
+  community      Community?
+  reviews        Review[]
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  @@index([status, startsAt])
+  @@index([categoryId, startsAt])
+  @@index([venueId])
+}
+
+model TicketType {
+  id           String          @id @default(cuid())
+  eventId      String
+  name         String
+  description  String?
+  price        Int
+  capacity     Int
+  reserved     Int             @default(0)
+  sold         Int             @default(0)
+  salesStartAt DateTime?
+  salesEndAt   DateTime?
+  event        Event           @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  bookingItems BookingItem[]
+  tickets      Ticket[]
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+
+  @@unique([eventId, name])
+  @@index([eventId])
+}
+
+model Booking {
+  id             String        @id @default(cuid())
+  userId         String
+  eventId        String
+  status         BookingStatus @default(PENDING)
+  totalAmount    Int
+  currency       String        @default("INR")
+  reservationEndsAt DateTime
+  idempotencyKey String
+  user           User          @relation(fields: [userId], references: [id])
+  event          Event         @relation(fields: [eventId], references: [id])
+  items          BookingItem[]
+  payment        Payment?
+  tickets        Ticket[]
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  @@unique([userId, idempotencyKey])
+  @@index([userId, createdAt])
+  @@index([eventId, status])
+  @@index([status, reservationEndsAt])
+}
+
+model BookingItem {
+  id           String     @id @default(cuid())
+  bookingId    String
+  ticketTypeId String
+  quantity     Int
+  unitPrice    Int
+  booking      Booking    @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  ticketType   TicketType @relation(fields: [ticketTypeId], references: [id])
+}
+
+model Payment {
+  id                String        @id @default(cuid())
+  bookingId         String        @unique
+  providerOrderId   String?       @unique
+  providerPaymentId String?       @unique
+  amount            Int
+  status            PaymentStatus @default(CREATED)
+  signature         String?
+  rawWebhook        Json?
+  booking           Booking       @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  refunds           Refund[]
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+}
+
+model Refund {
+  id                String   @id @default(cuid())
+  paymentId         String
+  providerRefundId  String?  @unique
+  amount            Int
+  status            String   @default("PENDING")
+  payment           Payment  @relation(fields: [paymentId], references: [id])
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+}
+
+model Ticket {
+  id           String     @id @default(cuid())
+  bookingId    String
+  ticketTypeId String
+  code         String     @unique
+  checkedInAt  DateTime?
+  booking      Booking    @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  ticketType   TicketType @relation(fields: [ticketTypeId], references: [id])
+  createdAt    DateTime   @default(now())
+
+  @@index([bookingId])
+}
+
+model Community {
+  id        String            @id @default(cuid())
+  eventId   String            @unique
+  event     Event             @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  members   CommunityMember[]
+  posts     Post[]
+  messages  Message[]
+  createdAt DateTime          @default(now())
+}
+
+model CommunityMember {
+  id          String    @id @default(cuid())
+  communityId String
+  userId      String
+  community   Community @relation(fields: [communityId], references: [id], onDelete: Cascade)
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  joinedAt    DateTime  @default(now())
+
+  @@unique([communityId, userId])
+  @@index([userId])
+}
+
+model Post {
+  id          String    @id @default(cuid())
+  communityId String
+  authorId    String
+  content     String
+  community   Community @relation(fields: [communityId], references: [id], onDelete: Cascade)
+  author      User      @relation(fields: [authorId], references: [id])
+  comments    Comment[]
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+}
+
+model Comment {
+  id        String   @id @default(cuid())
+  postId    String
+  authorId  String
+  parentId  String?
+  content   String
+  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  author    User     @relation(fields: [authorId], references: [id])
+  parent    Comment? @relation("CommentReplies", fields: [parentId], references: [id])
+  replies   Comment[] @relation("CommentReplies")
+  createdAt DateTime @default(now())
+}
+
+model Message {
+  id          String    @id @default(cuid())
+  communityId String
+  senderId    String
+  content     String
+  community   Community @relation(fields: [communityId], references: [id], onDelete: Cascade)
+  sender      User      @relation(fields: [senderId], references: [id])
+  createdAt   DateTime  @default(now())
+
+  @@index([communityId, createdAt])
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  type      String
+  title     String
+  body      String
+  readAt    DateTime?
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@index([userId, readAt, createdAt])
+}
+
+model Review {
+  id        String   @id @default(cuid())
+  userId    String
+  eventId   String
+  rating    Int
+  content   String?
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  event     Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([userId, eventId])
+  @@index([eventId, rating])
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  actorId   String?
+  action    String
+  entity    String
+  entityId  String?
+  metadata  Json?
+  actor     User?    @relation("Actor", fields: [actorId], references: [id], onDelete: SetNull)
+  createdAt DateTime @default(now())
+
+  @@index([actorId, createdAt])
+  @@index([entity, entityId])
+}
